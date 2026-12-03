@@ -1829,13 +1829,13 @@ impl State {
             .and_then(|b| self.views.get(&s).and_then(|v| layer_of(v, b)))
             .map(|(_, l)| (l["layer_id"].as_str().map(str::to_string), l["kind"] == "tiled"));
         let new_block = shell_block(self.local, None);
-        // A split starts where the pane it splits is: the directory its
-        // shell last reported (OSC 7), else its foreground program's.
-        let split_cwd = focused.as_deref().and_then(|b| self.blocks.get(b)).and_then(working_dir);
-        let split_block = shell_block(self.local, split_cwd);
+        // A split or new tab starts where the focused pane is: the directory
+        // its shell last reported (OSC 7), else its foreground program's.
+        let pane_cwd = focused.as_deref().and_then(|b| self.blocks.get(b)).and_then(working_dir);
+        let block_here = shell_block(self.local, pane_cwd);
         let split = |direction: &str, side: &str| {
             json!({"session_id": s, "anchor_id": focused, "direction": direction, "side": side,
-                   "layout": split_block, "focus": true})
+                   "layout": block_here, "focus": true})
         };
         let direction = args["direction"].as_str().unwrap_or_default().to_string();
         let name = match (name, direction.as_str()) {
@@ -1891,7 +1891,7 @@ impl State {
             }
         }
         match name.as_str() {
-            "client.tab.new" => send("session.new_window", json!({"session_id": s, "layout": new_block, "focus": true})),
+            "client.tab.new" => send("session.new_window", json!({"session_id": s, "layout": block_here, "focus": true})),
             "pane.split.right" => send("session.new_split", split("horizontal", "after")),
             "pane.split.auto" => {
                 let dir = if auto_across { "horizontal" } else { "vertical" };
