@@ -591,6 +591,7 @@ void TerminalItem::setBlockId(const QString &id)
     if (id == m_blockId)
         return;
     releaseCore();
+    m_renderedSerial = 0;
     m_blockId = id;
     if (!id.isEmpty()) {
         m_core = TerminalCore::get(id);
@@ -606,6 +607,11 @@ void TerminalItem::setBlockId(const QString &id)
     scheduleFocusReport();
     emit blockIdChanged();
     update();
+}
+
+bool TerminalItem::displaysConnection(const QString &token) const
+{
+    return m_core && m_core->hasSnapshotFor(token, m_renderedSerial);
 }
 
 void TerminalItem::setFontFamily(const QString &family)
@@ -1084,7 +1090,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     if (m_core) {
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
-            ghostty_render_state_update(m_renderState, m_core->terminal);
+            const auto result = ghostty_render_state_update(m_renderState, m_core->terminal);
+            m_renderedSerial = result == GHOSTTY_SUCCESS ? m_core->terminalSerial : 0;
             root->images.collect(m_renderState, m_core->terminal);
             haveTerminal = true;
             // The default background, ignoring a program's OSC 11 override.
