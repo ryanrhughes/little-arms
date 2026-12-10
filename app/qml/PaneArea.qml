@@ -23,6 +23,10 @@ Item {
     property real fontSize: 13
     // A tab switch is in flight: terminals take no input until it lands.
     property bool inputHeld: false
+    property string layoutBlockIds: "[]"
+    readonly property string visibleBlockIds: visible && Window.window && Window.visibility !== Window.Hidden
+                                              && Window.visibility !== Window.Minimized ? layoutBlockIds : "[]"
+    onVisibleBlockIdsChanged: Workspace.setVisiblePanes(visibleBlockIds)
     signal leaderKey(string text, int key, int modifiers)
     // A tiled pane dropped outside the pane area, in area coordinates.
     signal paneDroppedOutside(string blockId, point p)
@@ -238,6 +242,7 @@ Item {
         }
         const wanted = {};
         for (const item of items) wanted[item.blockId] = item;
+        layoutBlockIds = JSON.stringify(Object.keys(wanted).sort());
         // A dragged pane that leaves (another tab shown, or it closed) takes
         // its drag with it, as if the drag were cancelled.
         // The layout changed under a still pointer: find its target again

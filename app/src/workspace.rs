@@ -13,14 +13,14 @@ mod hub;
 
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use rex_client::{Control, Endpoint, Event};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
 use crate::terminal_ffi;
@@ -87,6 +87,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setPaneArea"]
         fn set_pane_area(self: Pin<&mut Workspace>, width: f64, height: f64);
+        #[qinvokable]
+        #[cxx_name = "setVisiblePanes"]
+        fn set_visible_panes(&self, blocks_json: &QString);
         #[qinvokable]
         #[cxx_name = "writeToBlock"]
         fn write_to_block(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
@@ -422,6 +425,11 @@ impl qobject::Workspace {
     pub fn set_pane_area(self: Pin<&mut Self>, width: f64, height: f64) {
         *PANE_AREA.lock().unwrap() = (width, height);
     }
+    pub fn set_visible_panes(&self, blocks_json: &QString) {
+        if let Ok(blocks) = serde_json::from_str(&blocks_json.to_string()) {
+            VISIBLE_PANES.send_replace(blocks);
+        }
+    }
     pub fn write_to_block(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
         self.command(Command::WriteBlock(block_id.to_string(), text.to_string()));
     }
@@ -688,6 +696,8 @@ static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
 /// The pane area's size in cells (columns, rows), from QML, to estimate the
 /// grid of a pane that hasn't reported its own yet.
 static PANE_AREA: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+/// Pane cards currently displayed by the workspace, across all hosts.
+static VISIBLE_PANES: LazyLock<watch::Sender<HashSet<String>>> = LazyLock::new(|| watch::channel(HashSet::new()).0);
 
 /// Stop the Rex connections and wait (up to `timeout`) for every tokio
 /// thread to go quiet. Call it after the event loop ends and before the QML
@@ -978,8 +988,19 @@ async fn run_stream(control: &Control, endpoint: &Endpoint, session: &str, block
     match opened {
         Ok(Ok(mut stream)) => {
             let debug = std::env::var_os("LITTLE_ARMS_DEBUG").is_some();
+            let mut panes = VISIBLE_PANES.subscribe();
+            stream.set_visible(panes.borrow_and_update().contains(block));
             terminal_ffi::begin(block, generation, stream.nonce);
-            while let Some(chunk) = stream.chunks.recv().await {
+            loop {
+                let chunk = tokio::select! {
+                    biased;
+                    Ok(()) = panes.changed() => {
+                        stream.set_visible(panes.borrow_and_update().contains(block));
+                        continue;
+                    }
+                    chunk = stream.chunks.recv() => chunk,
+                };
+                let Some(chunk) = chunk else { break };
                 if debug {
                     eprintln!("little-arms: stream {block} +{} bytes", chunk.len());
                 }

@@ -295,6 +295,13 @@ impl Endpoint {
     /// Open a WebSocket to `path` (such as `/api/control`) asking for
     /// `subprotocol`.
     pub(crate) async fn websocket(&self, path: &str, subprotocol: &'static str) -> Result<WebSocketStream<BoxIo>> {
+        let (request, io) = self.websocket_transport(path, subprotocol).await?;
+        let (ws, _) = tokio_tungstenite::client_async(request, io).await?;
+        Ok(ws)
+    }
+
+    /// Connect the transport and prepare the request for the WebSocket upgrade.
+    pub(crate) async fn websocket_transport(&self, path: &str, subprotocol: &'static str) -> Result<(Request<()>, BoxIo)> {
         let (io, url, account): (BoxIo, String, Option<String>) = match self {
             Endpoint::Unix(socket) => (Box::new(UnixStream::connect(socket).await?), format!("ws://localhost{path}"), None),
             Endpoint::Ssh { .. } => (Box::new(self.ssh_stdio().await?), format!("ws://localhost{path}"), None),
@@ -328,8 +335,7 @@ impl Endpoint {
             }
         };
         let request = request(&url, subprotocol, account.as_deref())?;
-        let (ws, _) = tokio_tungstenite::client_async(request, io).await?;
-        Ok(ws)
+        Ok((request, io))
     }
 
     async fn ssh_stdio(&self) -> Result<ChildIo> {
