@@ -16,6 +16,7 @@ Settings {
     property int tabIconCount: 3                      // 0..5
     property bool sidebarVisible: true
     property real sidebarWidth: 240
+    property string sidebarStyle: "compact"           // compact, dividers
     property int sidebarTextSize: 0                   // 0 = system, 11..16 px
     property bool showsNavigationButtons: false
     property bool vimMotionsInSearch: true

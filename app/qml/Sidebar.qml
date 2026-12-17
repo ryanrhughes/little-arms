@@ -92,10 +92,10 @@ Item {
         const p = list.mapFromItem(sidebar, point.x, point.y);
         if (p.x < 0 || p.y < 0 || p.x >= list.width || p.y >= list.height) return "";
         for (let i = 0; i < sessionGroups.count; ++i) {
-            const g = sessionGroups.itemAt(i);
+            const g = sessionGroups.itemAt(i) as Column;
             if (!g || !g.visible || g.sid === source.sid || g.modelData.host !== source.modelData.host) continue;
             const y = g.mapFromItem(list, p.x, p.y).y;
-            if (y >= 0 && y < g.height) return g.sid;
+            if (y >= g.topPadding && y < g.height) return g.sid;
         }
         return "";
     }
@@ -146,10 +146,25 @@ Item {
         id: hh
         property var host: null
         property Item owner: null      // the sidebar; inline components can't see its id
+        property bool dividedStyle: false
+        property bool showDivider: false
+        readonly property int dividerMargin: 16
+        readonly property int separation: showDivider ? 2 * dividerMargin + divider.height : 0
         width: parent ? parent.width : 0
         height: 28
         readonly property bool online: !!host && (host.local || host.state === "online")
         HoverHandler { id: hhHover }
+        Rectangle {
+            id: divider
+            visible: hh.showDivider
+            anchors.left: parent.left
+            anchors.leftMargin: 9
+            anchors.right: parent.right
+            anchors.rightMargin: 11
+            y: -hh.dividerMargin - height
+            height: 1
+            color: Style.t.divider
+        }
         Icon {
             id: hhIcon
             anchors.left: parent.left
@@ -173,7 +188,7 @@ Item {
             color: hh.online ? Style.t.text : Style.t.textSecondary
             font.family: Style.uiFont
             font.pixelSize: 12
-            font.weight: Font.DemiBold
+            font.weight: hh.dividedStyle ? Font.Bold : Font.DemiBold
             renderType: Text.NativeRendering
         }
         Rectangle {
@@ -376,7 +391,9 @@ Item {
             id: groups
             visible: !sidebar.showingActivity
             width: list.width
-            spacing: 6
+            readonly property bool dividedStyle: Prefs.sidebarStyle === "dividers"
+            readonly property int firstVisibleSession: dividedStyle ? sidebar.sessions.findIndex(s => sidebar.hostShown(s.host)) : -1
+            spacing: dividedStyle ? 0 : 6
 
             Repeater {
                 id: sessionGroups
@@ -390,10 +407,14 @@ Item {
                     readonly property bool firstOfHost: index === 0 || sidebar.sessions[index - 1].host !== modelData.host
                     visible: sidebar.hostShown(modelData.host)
                     width: groups.width
-                    spacing: 2
+                    spacing: groups.dividedStyle ? 0 : 2
+                    topPadding: groups.dividedStyle && index !== groups.firstVisibleSession ? hostHeader.separation || 16 : 0
 
                     HostHeader {
+                        id: hostHeader
                         visible: Remote.hasRemotes && group.firstOfHost
+                        dividedStyle: groups.dividedStyle
+                        showDivider: dividedStyle && Remote.hasRemotes && group.firstOfHost && group.index !== groups.firstVisibleSession
                         host: Remote.host(group.modelData.host)
                         owner: sidebar
                     }
@@ -643,10 +664,20 @@ Item {
                 model: Remote.remoteHosts.filter(h => h.state !== "this_computer" && h.state !== "duplicate"
                                                  && !sidebar.sessions.some(s => s.host === h.key)
                                                  && sidebar.hostShown(h.key))
-                delegate: HostHeader {
+                delegate: Column {
+                    id: emptyHost
                     required property var modelData
-                    host: modelData
-                    owner: sidebar
+                    required property int index
+                    width: groups.width
+                    topPadding: emptyHostHeader.separation
+
+                    HostHeader {
+                        id: emptyHostHeader
+                        dividedStyle: groups.dividedStyle
+                        showDivider: dividedStyle && (emptyHost.index > 0 || groups.firstVisibleSession >= 0)
+                        host: emptyHost.modelData
+                        owner: sidebar
+                    }
                 }
             }
         }
