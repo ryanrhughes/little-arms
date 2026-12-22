@@ -29,6 +29,7 @@
 #include <cstring>
 #include <optional>
 #include <string_view>
+#include <tuple>
 
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -548,9 +549,14 @@ struct TerminalItem::CopyMode {
     GhosttyTerminalScreen screen{};
     uint64_t serial = 0;
     bool atBottom = false;
+    GhosttySearch search = nullptr;
+    QString input; // the search being typed, from its / or ?
+    QString query, status;
+    bool backward = false;
 
     ~CopyMode()
     {
+        ghostty_search_free(search);
         ghostty_tracked_grid_ref_free(origin);
         ghostty_tracked_grid_ref_free(anchor);
         ghostty_tracked_grid_ref_free(cursor);
@@ -562,6 +568,36 @@ struct TerminalItem::CopyMode {
         return core.terminal && serial == core.terminalSerial
             && ghostty_terminal_get(core.terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &active) == GHOSTTY_SUCCESS
             && screen == active && ghostty_tracked_grid_ref_has_value(cursor);
+    }
+
+    // Move `pos` to the closest match above or below it, or around the end to
+    // the first one from there.
+    bool find(GhosttyTerminal t, bool up, GhosttyPointCoordinate &pos)
+    {
+        status.clear();
+        if (!search || ghostty_search_run(search) != GHOSTTY_SUCCESS) return false;
+        GhosttySelectionBuffer found{nullptr, 0, 0};
+        ghostty_search_get(search, GHOSTTY_SEARCH_DATA_MATCHES, &found);
+        std::vector<GhosttySelection> matches(found.len);
+        found = {matches.data(), matches.size(), 0};
+        if (matches.empty() || ghostty_search_get(search, GHOSTTY_SEARCH_DATA_MATCHES, &found) != GHOSTTY_SUCCESS) {
+            status = QStringLiteral("No matches");
+            return false;
+        }
+        const auto start = [&](const GhosttySelection &match) {
+            GhosttyPointCoordinate p{};
+            ghostty_terminal_point_from_grid_ref(t, &match.start, GHOSTTY_POINT_TAG_SCREEN, &p);
+            return std::pair(p.y, p.x);
+        };
+        // Matches run from the newest up to the oldest.
+        const std::pair here(pos.y, pos.x);
+        const auto below = std::partition_point(matches.begin(), matches.end(),
+                                                [&](const auto &m) { return up ? start(m) >= here : start(m) > here; });
+        const auto next = up ? (below == matches.end() ? matches.begin() : below)
+                             : (below == matches.begin() ? matches.end() : below) - 1;
+        std::tie(pos.y, pos.x) = start(*next);
+        status = QStringLiteral("%1 of %2").arg(next - matches.begin() + 1).arg(matches.size());
+        return true;
     }
 
     void reveal(GhosttyTerminal t) const
@@ -1972,9 +2008,14 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     }
     if (m_copy) {
         event->accept();
-        if (!event->isAutoRepeat() || event->key() != Qt::Key_V)
+        const bool typing = !m_copy->input.isEmpty();
+        if (typing) {
+            const bool command = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+            copySearchKey(event->key(), command ? QString() : event->text());
+        } else if (!event->isAutoRepeat() || event->key() != Qt::Key_V) {
             copyModeKey(event->key(), event->modifiers());
-        if (!m_copy) {
+        }
+        if (!m_copy || m_copy->input.isEmpty() == typing) {
             s_swallowedKey = event->key();
             s_swallowedScan = int(event->nativeScanCode());
         }
@@ -2230,6 +2271,8 @@ void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
 {
     m_deadKey = false;
     if (m_copy) {
+        if (!m_copy->input.isEmpty() && !event->commitString().isEmpty())
+            copySearchKey(0, event->commitString());
         event->accept();
         return;
     }
@@ -2977,6 +3020,41 @@ void TerminalItem::leaveCopyMode(bool yank)
     }
 }
 
+QString TerminalItem::copySearch() const
+{
+    if (!m_copy) return {};
+    if (!m_copy->input.isEmpty()) return m_copy->input + u'▏';
+    if (m_copy->status.isEmpty()) return {};
+    return (m_copy->backward ? u'?' : u'/') + m_copy->query + QStringLiteral("   ·   ") + m_copy->status;
+}
+
+void TerminalItem::copySearchKey(int key, const QString &text)
+{
+    auto &mode = *m_copy;
+    if (key == Qt::Key_Escape) {
+        mode.input.clear();
+    } else if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+        mode.backward = mode.input.at(0) == u'?';
+        // With nothing typed, it's the last search again, as in vi.
+        if (mode.input.size() > 1) {
+            mode.query = mode.input.mid(1);
+            std::lock_guard lock(m_core->mutex);
+            const QByteArray utf8 = mode.query.toUtf8();
+            const GhosttyString needle{reinterpret_cast<const uint8_t *>(utf8.constData()), size_t(utf8.size())};
+            if (mode.current(*m_core)
+                && (mode.search || ghostty_search_new(nullptr, &mode.search, m_core->terminal) == GHOSTTY_SUCCESS))
+                ghostty_search_set(mode.search, GHOSTTY_SEARCH_OPT_NEEDLE, &needle);
+        }
+        mode.input.clear();
+        copyModeKey(Qt::Key_N, Qt::NoModifier);
+    } else if (key == Qt::Key_Backspace) {
+        mode.input.chop(mode.input.back().isLowSurrogate() ? 2 : 1);
+    } else if (!text.isEmpty() && (text.at(0).isPrint() || text.at(0).isSurrogate())) {
+        mode.input += text;
+    }
+    emit copyModeChanged();
+}
+
 void TerminalItem::copyModeKey(int key, Qt::KeyboardModifiers mods, int wheelRows)
 {
     const bool shift = mods.testFlag(Qt::ShiftModifier);
@@ -2986,6 +3064,11 @@ void TerminalItem::copyModeKey(int key, Qt::KeyboardModifiers mods, int wheelRow
         || (key == Qt::Key_C && ctrl && shift))
         return leaveCopyMode(true);
     if (mods & (Qt::AltModifier | Qt::MetaModifier)) return;
+    if (!ctrl && (key == Qt::Key_Slash || key == Qt::Key_Question)) {
+        m_copy->input = QChar(char16_t(key));
+        emit copyModeChanged();
+        return;
+    }
 
     std::unique_lock lock(m_core->mutex);
     auto &mode = *m_copy;
@@ -3035,6 +3118,13 @@ void TerminalItem::copyModeKey(int key, Qt::KeyboardModifiers mods, int wheelRow
         const bool last = key == Qt::Key_G ? shift : key == Qt::Key_End;
         pos.y = last ? uint32_t(bar.total - 1) : 0;
         if (key == Qt::Key_G) extend = false;
+    } else if (key == Qt::Key_N && !ctrl) {
+        if (!mode.find(t, mode.backward != shift, pos)) {
+            lock.unlock();
+            emit copyModeChanged();
+            return;
+        }
+        extend = false;
     } else if (key == Qt::Key_PageUp || (ctrl && key == Qt::Key_B)) {
         vertical(-std::max(1, grid.rows - 1), true);
     } else if (key == Qt::Key_PageDown || (ctrl && key == Qt::Key_F)) {
@@ -3088,8 +3178,9 @@ void TerminalItem::copyModeKey(int key, Qt::KeyboardModifiers mods, int wheelRow
     }
     ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, mode.selection == CopyMode::None ? nullptr : &sel);
     lock.unlock();
-    if (yank) leaveCopyMode(true);
-    else update();
+    if (yank) return leaveCopyMode(true);
+    if (key == Qt::Key_N) emit copyModeChanged();
+    update();
 }
 
 // The URL characters on the rows above screen row `top`, back to the start

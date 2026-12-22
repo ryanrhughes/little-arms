@@ -272,7 +272,7 @@ Item {
             anchors.leftMargin: 7
             width: Math.max(0, Math.min(implicitWidth, (card.compactHeader ? more.x : buttons.x) - 8 - x))
             anchors.verticalCenter: parent.verticalCenter
-            text: term.copyMode ? "Copy mode   ·   Shift or v to select   ·   Enter to copy   ·   Esc to exit"
+            text: term.copyMode ? "Copy mode   ·   " + (term.copySearch || "Shift or v to select   ·   / to search   ·   Enter to copy   ·   Esc to exit")
                                 : Actions.displayTitle(card.info) || "shell"
             textFormat: Text.PlainText
             elide: Text.ElideRight
@@ -585,7 +585,7 @@ Item {
             color: Style.t.accentText
             font.family: Style.uiFont
             font.pixelSize: 12
-            text: "Copy mode · Esc"
+            text: "Copy mode · " + (term.copySearch || "Esc")
         }
     }
 

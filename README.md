@@ -236,7 +236,7 @@ You can rebind or clear any shortcut in **Settings > Shortcuts** (`Ctrl+,`).
 | `Shift+Insert` | Paste Primary Selection |
 | `Shift+PgUp` / `Shift+PgDown` | Scroll Page Up / Down (primary screen) |
 
-In copy mode, move with the arrows or `h j k l`. Shift extends a selection until you move without it. Use `v`, `V`, or `Ctrl+V` for persistent character, line, or rectangular selection. Enter or `y` copies and returns to the previous scroll position. Esc cancels.
+In copy mode, move with the arrows or `h j k l`. Shift extends a selection until you move without it. Use `v`, `V`, or `Ctrl+V` for persistent character, line, or rectangular selection. `/` searches down and `?` up through the scrollback, ignoring ASCII case, and `n` / `N` repeat the search in the same or the other direction. Enter or `y` copies and returns to the previous scroll position. Esc cancels.
 
 **Settings → Terminal → Permissions** controls programs requesting desktop clipboard text over OSC 52. The default is **Ask First**. Only a focused terminal in the active window can request text. **Allow** shares clipboard text with the focused program without prompting, including on a remote server.
 

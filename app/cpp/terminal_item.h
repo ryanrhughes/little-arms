@@ -48,6 +48,8 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(bool cursorStyleForced READ cursorStyleForced WRITE setCursorStyleForced NOTIFY colorsChanged)
     Q_PROPERTY(bool copyOnSelect READ copyOnSelect WRITE setCopyOnSelect NOTIFY colorsChanged)
     Q_PROPERTY(bool copyMode READ copyMode NOTIFY copyModeChanged)
+    // The search typed in copy mode, then where the match it found stands.
+    Q_PROPERTY(QString copySearch READ copySearch NOTIFY copyModeChanged)
     Q_PROPERTY(qreal scrollPosition READ scrollPosition NOTIFY scrollbarChanged)
     Q_PROPERTY(qreal scrollSize READ scrollSize NOTIFY scrollbarChanged)
     Q_PROPERTY(QString selectionForegroundMode READ selectionForegroundMode WRITE setSelectionForegroundMode NOTIFY colorsChanged)
@@ -144,6 +146,7 @@ public:
     qreal cellHeight() const { return m_cellHeight; }
     bool alternateScreen() const { return m_alternateScreen; }
     bool copyMode() const { return bool(m_copy); }
+    QString copySearch() const;
     qreal scrollPosition() const { return m_scrollPosition; }
     qreal scrollSize() const { return m_scrollSize; }
 
@@ -283,6 +286,8 @@ private:
     void updateGrid();
     void scrollViewport(GhosttyTerminalScrollViewportTag tag, int lines = 0);
     void copyModeKey(int key, Qt::KeyboardModifiers mods, int wheelRows = 0);
+    // Edit, run or cancel the search being typed.
+    void copySearchKey(int key, const QString &text);
     void leaveCopyMode(bool yank = false);
     void releaseCore();
     // The mouse tracking mode a program turned on: 0 (none), 9 (X10),

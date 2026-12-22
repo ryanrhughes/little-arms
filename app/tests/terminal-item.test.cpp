@@ -154,6 +154,63 @@ int main(int argc, char **argv)
     assert(offset() == beforeCopy && !item.copyMode() && sent.isEmpty());
     item.scrollToBottom();
 
+    // Copy mode search starts at the cursor and wraps around either end.
+    const auto type = [&](const QString &text) {
+        for (const QChar c : text) {
+            QKeyEvent down(QEvent::KeyPress, c.toUpper().unicode(), Qt::NoModifier, c);
+            QGuiApplication::sendEvent(&item, &down);
+        }
+    };
+    // The second one wraps onto the next row.
+    write("\x1b[3J\x1b[2J\x1b[H" "Needle one\r\n" "0123456789012345 needle two\r\n" "needle three"
+          + QByteArray("\r\nline").repeated(30));
+    const auto lastTop = offset();
+    const auto wordHere = [&] {
+        press(Qt::Key_V);
+        for (int i = 0; i < 11; ++i) press(Qt::Key_L);
+        press(Qt::Key_Y);
+        const QString text = item.clipboardText();
+        assert(!item.copyMode() && item.enterCopyMode());
+        return text;
+    };
+    assert(item.enterCopyMode() && item.copySearch().isEmpty());
+    type("?neex");
+    assert(item.copyMode() && item.copySearch() == "?neex▏");
+    press(Qt::Key_Backspace);
+    type("dle");
+    assert(offset() == lastTop);
+    press(Qt::Key_Return);
+    assert(item.copyMode() && offset() < lastTop && item.copySearch() == "?needle   ·   1 of 3");
+    assert(wordHere() == "needle three");
+    type("?needle");
+    press(Qt::Key_Return);
+    press(Qt::Key_N);
+    assert(item.copySearch().endsWith("2 of 3"));
+    press(Qt::Key_N);
+    assert(item.copySearch().endsWith("3 of 3") && offset() == 0);
+    press(Qt::Key_N);
+    assert(item.copySearch().endsWith("1 of 3"));
+    press(Qt::Key_N, Qt::ShiftModifier);
+    assert(item.copySearch().endsWith("3 of 3") && !item.hasSelection());
+    type("/");
+    press(Qt::Key_Return);
+    assert(item.copySearch() == "/needle   ·   2 of 3");
+    // Cancelling keeps the last search, and a miss keeps the cursor.
+    type("/q");
+    press(Qt::Key_Escape);
+    assert(item.copyMode() && item.copySearch() == "/needle   ·   2 of 3");
+    const auto found = offset();
+    type("/nowhere");
+    press(Qt::Key_Return);
+    assert(offset() == found && item.copySearch() == "/nowhere   ·   No matches");
+    // An input method types into the search too.
+    type("/");
+    QGuiApplication::sendEvent(&item, &commit);
+    assert(item.copySearch() == "/日本語▏");
+    press(Qt::Key_Escape);
+    press(Qt::Key_Escape);
+    assert(!item.copyMode() && item.copySearch().isEmpty() && offset() == lastTop && sent.isEmpty());
+
     // Inverse spaces expose the foreground as a solid rectangle, so these
     // assertions are independent of the font and glyph rasterizer.
     write("\x1b[2J\x1b[H\x1b]4;1;#cc0000;9;#ff5555\x07"
