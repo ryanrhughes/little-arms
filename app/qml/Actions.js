@@ -23,6 +23,8 @@ var list = [
     { name: "session.new", title: "New Session", category: "Session", keys: "Ctrl+Shift+N" },
     { name: "session.next", title: "Next Session", category: "Session", keys: "Alt+Shift+]" },
     { name: "session.previous", title: "Previous Session", category: "Session", keys: "Alt+Shift+[" },
+    { name: "session.move_up", title: "Move Session Up", category: "Session", keys: "" },
+    { name: "session.move_down", title: "Move Session Down", category: "Session", keys: "" },
     { name: "session.refresh", title: "Refresh Sessions", category: "Session", keys: "Ctrl+Shift+R" },
     { name: "session.close", title: "Close Session", category: "Session", keys: "" },
     { name: "session.collapse", title: "Collapse Session", category: "Session", keys: "" },

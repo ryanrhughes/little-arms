@@ -22,6 +22,10 @@ For a desktop check, scroll back, press Ctrl+Shift+X and select text with Shift+
 
 # Rex integration
 
+For drag-and-drop, create three disposable sessions and three tabs in one session. Drag the first tab to the last position and back in both the sidebar and the horizontal strip. Repeat with session headers in the sidebar and rows in the session picker. Check `rex window ls` and `rex session ls` for the new order and confirm the active tab stays selected. Dropping outside the list should cancel; dropping a sidebar tab on another session on the same host should transfer it.
+
+With animations enabled, the moved item and its neighbors should slide into place on release. Repeat with Ctrl+Shift+PgUp/PgDown for tabs and custom shortcuts for Move Session Up/Down. With animations off, verify the same moves settle immediately.
+
 With `rex`, Bash and Python 3 on PATH, run the following from the workspace root.
 
 ```sh

@@ -155,6 +155,10 @@ Item {
         // Too narrow for the active tab and both chevrons: drop the chevrons
         // (the wheel still scrolls) rather than cover the tab.
         readonly property bool roomForChevrons: width >= tabWidth + 68
+        function tabTarget(slot, index) {
+            if (slot === index || slot === index + 1) return null;
+            return { at: slot * tabWidth, before: slot < windows.length ? windows[slot].window_id : undefined };
+        }
         function revealActive() {
             if (activeIndex < 0) return;
             // Leave room for the chevron an end shows while tabs hide past it.
@@ -178,11 +182,16 @@ Item {
             onContentWidthChanged: Qt.callLater(strip.revealActive)
             Row {
                 height: parent.height
+                move: Transition {
+                    NumberAnimation { property: "x"; duration: Style.ms(140); easing.type: Easing.OutCubic }
+                }
                 Repeater {
-                    model: strip.windows
+                    model: ReorderModel { id: tabOrder; items: strip.windows }
                     delegate: Item {
                         id: tab
-                        required property var modelData
+                        opacity: tabMouse.dragging ? 0.5 : 1
+                        required property string itemKey
+                        readonly property var modelData: tabOrder.byKey[itemKey]
                         required property int index
                         readonly property var info: bar.blocks[modelData.focused_block_id] || ({})
                         readonly property bool active: modelData.window_id === bar.view.active_window_id
@@ -258,12 +267,18 @@ Item {
                             height: 16
                             color: Style.t.divider
                         }
-                        MouseArea {
+                        ReorderArea {
                             id: tabMouse
-                            anchors.fill: parent
+                            viewport: stripView
+                            horizontal: true
+                            hostKey: Workspace.hostKey
+                            sessionId: bar.currentSessionId
+                            windowId: tab.modelData.window_id
+                            locate: x => strip.tabTarget(insertionSlot(x, strip.tabWidth, tab.index), tab.index)
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                             onClicked: mouse => {
+                                if (moved) return;
                                 if (mouse.button === Qt.RightButton)
                                     Nav.openTabMenu(tabMenu, bar, mapToItem(bar, mouse.x, mouse.y),
                                                     bar.sessions, bar.currentSessionId, tab.modelData.window_id);

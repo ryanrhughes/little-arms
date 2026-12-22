@@ -275,6 +275,15 @@ C.Popup {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             interactive: contentHeight > height
+            function sessionTarget(y, slot, source) {
+                const hovered = Math.floor(y / 26);
+                const sessions = picker.shown;
+                const host = sessions[source].host;
+                if (!sessions[hovered] || sessions[hovered].host !== host) return null;
+                if (slot === source || slot === source + 1) return null;
+                const next = sessions[slot];
+                return { at: slot * 26, before: next && next.host === host ? next.session_id : undefined };
+            }
             // A shorter list (the window shrank) must still show the row
             // Enter would pick.
             onHeightChanged: if (picker.current < picker.shown.length) Qt.callLater(() => list.reveal(picker.current))
@@ -290,11 +299,16 @@ C.Popup {
         Column {
             id: rows
             width: parent.width
+            move: Transition {
+                NumberAnimation { property: "y"; duration: Style.ms(140); easing.type: Easing.OutCubic }
+            }
         Repeater {
-            model: picker.shown
+            model: ReorderModel { id: sessionOrder; items: picker.shown }
             delegate: Rectangle {
                 id: srow
-                required property var modelData
+                opacity: sessionMouse.dragging ? 0.5 : 1
+                required property string itemKey
+                readonly property var modelData: sessionOrder.byKey[itemKey]
                 required property int index
                 width: rows.width
                 height: 26
@@ -345,13 +359,20 @@ C.Popup {
                     font.family: Style.uiFont
                     font.pixelSize: 11
                 }
-                MouseArea {
-                    anchors.fill: parent
+                ReorderArea {
+                    id: sessionMouse
+                    viewport: list
+                    hostKey: srow.modelData.host
+                    sessionId: srow.modelData.session_id
+                    canMove: srow.modelData.host_online
+                    locate: y => list.sessionTarget(y, insertionSlot(y, srow.height, srow.index), srow.index)
                     hoverEnabled: true
                     onEntered: picker.handleEnter(mapToItem(null, mouseX, mouseY), srow.index)
-                    onPositionChanged: mouse => picker.handleHover(mapToItem(null, mouse.x, mouse.y), srow.index)
+                    onPositionChanged: mouse => {
+                        if (!dragging) picker.handleHover(mapToItem(null, mouse.x, mouse.y), srow.index);
+                    }
                     onExited: picker.handleExit(srow.index)
-                    onClicked: picker.activate(srow.index)
+                    onClicked: if (!moved) picker.activate(srow.index)
                 }
             }
         }
