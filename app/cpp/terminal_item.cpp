@@ -1024,6 +1024,15 @@ void TerminalItem::onOutput()
     update();
 }
 
+// Typing brings back the live view, but only once Rex has passed the key on:
+// a Lua function bound to it may have scrolled the pane instead. Scrolling
+// while the key was on its way wins.
+void TerminalItem::onTyped()
+{
+    if (m_typing && !m_copy)
+        scrollToBottom();
+}
+
 void TerminalItem::userInput()
 {
     scrollToBottom();
@@ -1044,6 +1053,7 @@ void TerminalItem::scrollToTop()
 void TerminalItem::scrollToPosition(qreal position)
 {
     if (!m_core || m_copy || !std::isfinite(position)) return;
+    m_typing = false;
     {
         std::lock_guard lock(m_core->mutex);
         GhosttyTerminalScrollbar bar{};
@@ -1076,6 +1086,7 @@ void TerminalItem::scrollLines(qreal lines)
 void TerminalItem::scrollViewport(GhosttyTerminalScrollViewportTag tag, int lines)
 {
     if (!m_core) return;
+    m_typing = false;
     {
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
@@ -2206,7 +2217,7 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     case Qt::Key_ScrollLock:
         break;
     default:
-        scrollToBottom();
+        m_typing = true;
     }
     emit keyInput(QString::fromUtf8(QJsonDocument(key).toJson(QJsonDocument::Compact)));
     event->accept();
@@ -2400,17 +2411,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
             emit paneText(seq.repeated(std::abs(dy)));
         }
     } else if (dy) {
-        {
-            std::lock_guard lock(m_core->mutex);
-            if (m_core->terminal) {
-                GhosttyTerminalScrollViewport delta{};
-                delta.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
-                delta.value.delta = dy;
-                ghostty_terminal_scroll_viewport(m_core->terminal, delta);
-            }
-        }
-        // A different line is under the pointer now.
-        updateHoverLink();
+        scrollViewport(GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, dy);
     }
     update();
     event->accept();

@@ -51,6 +51,8 @@ public:
     void attach(QObject *item);
     void detach(QObject *item);
     void notified() { m_notifyPending = false; }
+    // Any thread. The program received a key typed in one of the views.
+    void typed();
     bool hasSnapshotFor(const QString &connectionToken, uint64_t renderedSerial) const;
 
     mutable std::mutex mutex;
@@ -94,6 +96,8 @@ private:
 void la_terminal_begin(rust::Str blockId, uint64_t generation, uint64_t nonce, rust::Str connectionToken);
 void la_terminal_feed(rust::Str blockId, uint64_t generation, rust::Slice<const uint8_t> bytes);
 void la_terminal_ended(rust::Str blockId, uint64_t generation);
+// A typed key reached the block, rather than a Lua function bound to it.
+void la_terminal_typed(rust::Str blockId);
 // The block is gone: forget its emulator. Panes still showing it keep their
 // own reference until they go too.
 void la_terminal_release(rust::Str blockId, uint64_t floor);

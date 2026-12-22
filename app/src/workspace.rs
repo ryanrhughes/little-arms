@@ -1758,7 +1758,16 @@ impl State {
                 // (a split, a directional move, a click) lands first, so the
                 // key follows it instead of reaching the pane being left.
                 let s = session_of(self, &block);
-                self.control.send("client.key", json!({"session_id": s, "key": key}));
+                let answer = self.control.start("client.key", json!({"session_id": s, "key": key}));
+                tokio::spawn(async move {
+                    match answer.await {
+                        // A Lua function that took the key may have scrolled the
+                        // pane. Only a key the program got shows the live view.
+                        Ok(r) if r["handled"] == true => {}
+                        Ok(_) => crate::terminal_ffi::typed(&block),
+                        Err(e) => eprintln!("little-arms: {e}"),
+                    }
+                });
             }
             Command::WriteBlock(block, text) => {
                 let s = session_of(self, &block);

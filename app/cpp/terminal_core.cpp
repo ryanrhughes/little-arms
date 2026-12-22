@@ -415,6 +415,13 @@ void TerminalCore::notify()
         m_notifyPending = false;
 }
 
+void TerminalCore::typed()
+{
+    std::lock_guard lock(m_itemsMutex);
+    for (QObject *item : m_items)
+        QMetaObject::invokeMethod(item, "onTyped", Qt::QueuedConnection);
+}
+
 void la_terminal_begin(rust::Str blockId, uint64_t generation, uint64_t nonce, rust::Str connectionToken)
 {
     if (auto core = TerminalCore::forStream(toQString(blockId), generation))
@@ -431,6 +438,12 @@ void la_terminal_ended(rust::Str blockId, uint64_t generation)
 {
     if (auto core = TerminalCore::find(toQString(blockId)))
         core->ended(generation);
+}
+
+void la_terminal_typed(rust::Str blockId)
+{
+    if (auto core = TerminalCore::find(toQString(blockId)))
+        core->typed();
 }
 
 void la_terminal_release(rust::Str blockId, uint64_t floor)

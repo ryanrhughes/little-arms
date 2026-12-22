@@ -109,6 +109,24 @@ int main(int argc, char **argv)
     write("abcde\r\nfghij\r");
     item.scrollToBottom();
     const auto live = offset();
+
+    // Typing shows the live view once Rex passes the key on, unless the view
+    // was scrolled in the meantime.
+    const auto answered = [&] {
+        core->typed();
+        app.processEvents();
+    };
+    item.scrollLines(-5);
+    press(Qt::Key_K, Qt::AltModifier);
+    assert(offset() == live - 5);
+    item.scrollLines(-1);
+    answered();
+    assert(offset() == live - 6);
+    press(Qt::Key_K);
+    answered();
+    assert(offset() == live);
+    sent.clear();
+
     assert(item.enterCopyMode());
     press(Qt::Key_Right, Qt::ShiftModifier);
     assert(item.hasSelection());

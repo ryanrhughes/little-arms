@@ -244,6 +244,7 @@ signals:
 
 public slots:
     void onOutput();
+    void onTyped();
 
 protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
@@ -326,6 +327,8 @@ private:
     std::shared_ptr<TerminalCore> m_core;
     struct CopyMode;
     std::unique_ptr<CopyMode> m_copy;
+    // A key is on its way to Rex and the view hasn't been scrolled since.
+    bool m_typing = false;
     uint64_t m_renderedSerial = 0; // terminalSerial last synced into this item's scene graph
     GhosttyRenderState m_renderState = nullptr;
     GhosttyRenderStateRowIterator m_rowIterator = nullptr;
