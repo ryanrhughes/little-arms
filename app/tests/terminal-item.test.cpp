@@ -203,4 +203,55 @@ int main(int argc, char **argv)
     item.scrollToPosition(1);
     window.grabWindow();
     assert(qFuzzyCompare(item.scrollPosition() + item.scrollSize(), 1.0));
+
+    // OpenCode continues the prompt background with upper half blocks.
+    // Extra spacing exposes gaps if the font supplies the block geometry.
+    item.setCharacterSpacing(3);
+    item.setLineHeightPercent(25);
+    item.setAnsiPalette({"#ff0000"});
+    item.setForceThemePalette(true);
+    item.setSize({item.cellWidth() * 20, item.cellHeight() * 9});
+    window.resize(item.size().toSize());
+    write("\x1b[2J\x1b[H\x1b[48;2;34;44;63m    \r\n"
+          "\x1b[0;38;2;34;44;63m▀▀▀▀\r\n"
+          "▌█▐\r\n▌█▐\r\n▌█▐\r\n"
+          "A▄▄▄B\r\n╻\r\n┃\r\n╹▀");
+    item.onOutput();
+    frame = window.grabWindow();
+    const int cw = int(item.cellWidth()), ch = int(item.cellHeight());
+    const QColor fill(34, 44, 63);
+    for (int x = 0; x < 4 * cw; ++x) {
+        assert(frame.pixelColor(x, ch - 1) == fill);
+        for (int row = ch; row < ch + ch / 2; ++row)
+            assert(frame.pixelColor(x, row) == fill);
+        assert(frame.pixelColor(x, 2 * ch - 1) == item.background());
+    }
+    // Vertical scrollbar blocks must also join across row boundaries.
+    for (int row = 2 * ch; row < 5 * ch; ++row) {
+        assert(frame.pixelColor(0, row) == fill);
+        assert(frame.pixelColor(cw - 1, row) == item.background());
+        for (int x = cw; x < 2 * cw; ++x)
+            assert(frame.pixelColor(x, row) == fill);
+        assert(frame.pixelColor(2 * cw, row) == item.background());
+        assert(frame.pixelColor(3 * cw - 1, row) == fill);
+    }
+    // The prompt's heavy vertical stroke ends level with the half block.
+    assert(frame.pixelColor(cw / 2, 6 * ch) == item.background());
+    for (int row = 7 * ch - ch / 2; row < 8 * ch + ch / 2; ++row) {
+        assert(frame.pixelColor(cw / 2, row) == fill);
+        assert(frame.pixelColor(0, row) == item.background());
+    }
+    for (int row = 8 * ch; row < 9 * ch; ++row)
+        assert(frame.pixelColor(cw / 2, row) == frame.pixelColor(cw, row));
+
+    // Same-style text on either side must not absorb the blocks into its
+    // layout. A block cursor should recolor only its own column.
+    item.setCursorStyle("block");
+    write("\x1b[6;3H\x1b[?25h");
+    item.onOutput();
+    frame = window.grabWindow();
+    assert(frame.pixelColor(2 * cw, 5 * ch) == QColor(Qt::yellow));
+    assert(frame.pixelColor(2 * cw, 6 * ch - 1) == item.background());
+    assert(frame.pixelColor(2 * cw - 1, 6 * ch - 1) == fill);
+    assert(frame.pixelColor(3 * cw, 6 * ch - 1) == fill);
 }

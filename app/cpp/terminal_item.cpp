@@ -307,6 +307,48 @@ bool isGraphicsElement(char32_t cp)
         || (cp >= 0x1CC00 && cp <= 0x1CEBF);
 }
 
+// Solid blocks and the heavy vertical strokes used beside TUI prompts.
+// Leave shading, quadrants and graphemes with combining marks to the font.
+bool isRectangularGlyph(QStringView text)
+{
+    if (text.size() != 1)
+        return false;
+    const char16_t cp = text.front().unicode();
+    return (cp >= 0x2580 && cp <= 0x2590) || cp == 0x2594 || cp == 0x2595
+        || cp == u'┃' || cp == u'╹' || cp == u'╻';
+}
+
+// Font bearings and line spacing leave seams in borders and scrollbars.
+// Use the cell edges and snap internal cuts to device pixels like the grid.
+QRectF glyphRect(char16_t cp, qreal w, qreal h, qreal dpr, qreal lineWidth)
+{
+    const auto cut = [dpr](qreal size, int eighths) {
+        // Keep even a one-eighth strip visible in small cells.
+        const qreal pixels = std::round(size * dpr);
+        return std::clamp(std::round(pixels * eighths / 8), 1.0, std::max(1.0, pixels - 1)) / dpr;
+    };
+    if (cp == u'┃' || cp == u'╹' || cp == u'╻') {
+        const qreal thickness = std::min(w, std::round(2 * lineWidth * dpr) / dpr);
+        const qreal left = std::round((w - thickness) * dpr / 2) / dpr;
+        const qreal top = cp == u'╻' ? cut(h, 4) : 0;
+        const qreal bottom = cp == u'╹' ? cut(h, 4) : h;
+        return {left, top, thickness, bottom - top};
+    }
+    if (cp == u'█')
+        return {0, 0, w, h};
+    if (cp == u'▀' || cp == u'▔')
+        return {0, 0, w, cut(h, cp == u'▀' ? 4 : 1)};
+    if (cp < 0x2588) { // lower one to seven eighths
+        const qreal top = cut(h, 0x2588 - cp);
+        return {0, top, w, h - top};
+    }
+    if (cp == u'▐' || cp == u'▕') {
+        const qreal left = w * dpr > 1 ? cut(w, cp == u'▐' ? 4 : 7) : 0;
+        return {left, 0, w - left, h};
+    }
+    return {0, 0, cut(w, 0x2590 - cp), h}; // left seven to one eighths
+}
+
 struct GridSize {
     uint16_t cols = 0;
     uint16_t rows = 0;
@@ -443,7 +485,7 @@ struct CellStyle {
 };
 
 // What a row draws over some of its columns: a run of text shaped in one
-// layout, or a blank cell's underline and strike.
+// layout, a repeated rectangular glyph, or a blank cell's underline and strike.
 struct Segment {
     int start = 0;
     int span = 0; // columns
@@ -1422,7 +1464,18 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 rect(x, uy, w, lineW, uc);
             }
         }
-        if (seg.text.isEmpty()) {
+        const bool graphic = isRectangularGlyph(seg.text);
+        if (graphic) {
+            const QRectF r = glyphRect(seg.text.front().unicode(), m_cellWidth, m_cellHeight,
+                                       window()->effectiveDevicePixelRatio(), lineW);
+            if (r.width() == m_cellWidth) {
+                rect(x, top + r.y(), w, r.height(), fg);
+            } else {
+                for (int i = 0; i < seg.span; ++i)
+                    rect(x + i * m_cellWidth + r.x(), top + r.y(), r.width(), r.height(), fg);
+            }
+        }
+        if (seg.text.isEmpty() || graphic) {
             if (st.strike)
                 rect(x, baseline - decoMetrics.strikeOutPos(), w, lineW, fg);
             return;
@@ -1719,13 +1772,21 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 return false;
             };
             const auto fitsGrid = [&](const Cell &c) {
-                return c.width == 1 && !c.text.isEmpty()
+                return c.width == 1 && !c.text.isEmpty() && !isRectangularGlyph(c.text)
                     && primaryMetrics.inFontUcs4(c.text.toUcs4().value(0)) && !reorders(c.text);
             };
             const size_t start = i;
             Segment seg{int(start), std::max(cells[i].width, 1), cells[i].text, cells[i].style};
             ++i;
-            if (fitsGrid(cells[start])) {
+            if (isRectangularGlyph(seg.text)) {
+                // Keep one character for the whole run so horizontal fills
+                // can use a single rectangle, including under the cursor.
+                while (i < cells.size() && cells[i].width == 1 && cells[i].text == seg.text
+                       && cells[i].style == seg.style) {
+                    ++seg.span;
+                    ++i;
+                }
+            } else if (fitsGrid(cells[start])) {
                 while (i < cells.size() && cells[i].width != 0 && fitsGrid(cells[i])
                        && cells[i].style == seg.style) {
                     seg.text += cells[i].text;
