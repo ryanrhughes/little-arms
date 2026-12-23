@@ -2321,9 +2321,12 @@ impl State {
                     .collect();
                 let all_minimized = layers.iter().all(|l| l["state"] == "minimized");
                 let state = if all_minimized { "normal" } else { "minimized" };
-                for layer in layers {
-                    send("session.set_layer_state",
-                           json!({"session_id": s, "layer_id": layer["layer_id"], "state": state}));
+                // Layers are ordered back to front. Only a non-empty layer can take focus.
+                let frontmost = layers.iter().rposition(|l| l["blocks"].as_array().is_some_and(|b| !b.is_empty()));
+                for (index, layer) in layers.into_iter().enumerate() {
+                    let focus = all_minimized && Some(index) == frontmost;
+                    send("session.set_layer_state", json!({"session_id": s, "layer_id": layer["layer_id"],
+                           "state": state, "focus": focus}));
                 }
             }
             "pane.move.left" | "pane.move.right" | "pane.move.up" | "pane.move.down" => {

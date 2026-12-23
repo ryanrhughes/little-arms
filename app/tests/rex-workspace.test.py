@@ -131,6 +131,23 @@ def check(home, app):
                 act("client.undo_close")
                 wait_until(lambda: tabs(one) == first)
                 if mode == "allow":
+                    # The shortcut's action restores all floating panes and focuses the frontmost.
+                    act("pane.new_floating")
+                    floating = tabs(one)[0][1]
+                    assert floating != first[0][1]
+                    act("pane.new_floating")
+                    frontmost = tabs(one)[0][1]
+                    assert frontmost not in (floating, first[0][1])
+                    act("pane.minimize_all_floating")
+                    assert tabs(one) == first
+                    act("pane.minimize_all_floating")
+                    assert tabs(one) == [(first[0][0], frontmost)]
+                    view = json.loads(command("api", "call", "-s", one, "session.view"))
+                    assert [layer.get("state", "normal") for layer in view["windows"][0]["layers"]
+                            if layer["kind"] != "tiled"] == ["normal", "normal"]
+                    act("pane.close", block_id=frontmost)
+                    act("pane.close", block_id=floating)
+                    wait_until(lambda: tabs(one) == first)
                     # A program exiting has a different event path from the Close Tab action.
                     wait_until(ready)
                     command("send", "-s", one, "exit\r")
