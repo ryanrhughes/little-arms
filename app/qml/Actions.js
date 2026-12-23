@@ -167,17 +167,11 @@ function expandShortcut(s) {
         .replace(/\bPageDown\b/g, "PgDown");
     if (!clean) return [];
     var out = [clean];
-    // Qt's XKB mapper matches Shift+/ and the resulting ? on the same press.
-    // Registering both forms makes the shortcut ambiguous.
-    var shiftedMap = {
-        "=": "+", "-": "_", ",": "<", ".": ">", ";": ":", "'": "\"",
-        "[": "{", "]": "}", "\\": "|", "`": "~",
-        "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")"
-    };
-    var m = clean.match(/^(.*)\+Shift\+([^+]+)$/);
+    // Qt's XKB mapper already matches Shift+] and } on the same press.
+    // Adding shifted symbols here makes punctuation and digit shortcuts ambiguous.
+    var m = clean.match(/^(.*)\+Shift\+Tab$/);
     if (m) {
-        if (m[2] === "Tab") out.push(m[1] + "+Shift+Backtab");
-        else if (shiftedMap[m[2]]) out.push(m[1] + "+" + shiftedMap[m[2]]);
+        out.push(m[1] + "+Shift+Backtab");
     } else if (clean.toLowerCase() === "ctrl+=") {
         out.push("Ctrl++");
     }

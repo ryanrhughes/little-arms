@@ -16,6 +16,8 @@ For a desktop check, use a disposable Rex terminal and a non-sensitive photo. Co
 
 # Terminal rendering and input
 
+Run `node app/tests/shortcuts.test.js` to check that default and custom shortcuts register only one spelling of each shifted symbol.
+
 Run `app/tests/terminal-item.test.sh` after `cargo build --locked` creates the CXX bridge headers. The test uses a private offscreen Qt window and clipboard. It checks cursor and ANSI colors in rendered pixels, keyboard copy mode, IME input, trackpad gestures and scrolling through real Ghostty history.
 
 For a desktop check, scroll back, press Ctrl+Shift+X and select text with Shift+arrows. Moving without Shift should clear that selection. Press v and move again to keep extending it. Enter copies and Esc cancels. Both should restore the previous scroll position.
