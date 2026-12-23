@@ -19,6 +19,18 @@ namespace {
 // notifier that's being destroyed (Qt drops events still queued for it).
 std::mutex g_mutex;
 Notifier *g_notifier = nullptr;
+
+// NixOS keeps the sound theme in its own data folders. Still try /usr/share
+// last, because XDG_DATA_DIRS can leave it out.
+QString findSound(const QString &name)
+{
+    const QString file = QStringLiteral("sounds/freedesktop/stereo/%1.oga").arg(name);
+    const QString found = QStandardPaths::locate(QStandardPaths::GenericDataLocation, file);
+    if (!found.isEmpty())
+        return found;
+    const QString fallback = QStringLiteral("/usr/share/") + file;
+    return QFile::exists(fallback) ? fallback : QString();
+}
 }
 
 Notifier::Notifier(QObject *parent) : QObject(parent)
@@ -194,25 +206,18 @@ void Notifier::playSound(const QString &kind, qreal volume)
     if (clamped <= 0.01)
         return;
 
-    QStringList candidates;
-    if (kind == QLatin1String("error")) {
-        candidates << QStringLiteral("/usr/share/sounds/freedesktop/stereo/dialog-error.oga")
-                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/bell.oga");
-    } else if (kind == QLatin1String("blocked")) {
-        candidates << QStringLiteral("/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
-                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/message-new-instant.oga")
-                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/bell.oga");
-    } else {
-        candidates << QStringLiteral("/usr/share/sounds/freedesktop/stereo/complete.oga")
-                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/message.oga")
-                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/bell.oga");
-    }
+    QStringList names;
+    if (kind == QLatin1String("error"))
+        names = {QStringLiteral("dialog-error"), QStringLiteral("bell")};
+    else if (kind == QLatin1String("blocked"))
+        names = {QStringLiteral("dialog-warning"), QStringLiteral("message-new-instant"), QStringLiteral("bell")};
+    else
+        names = {QStringLiteral("complete"), QStringLiteral("message"), QStringLiteral("bell")};
     QString soundFile;
-    for (const QString &p : candidates) {
-        if (QFile::exists(p)) {
-            soundFile = p;
+    for (const QString &name : names) {
+        soundFile = findSound(name);
+        if (!soundFile.isEmpty())
             break;
-        }
     }
     if (soundFile.isEmpty())
         return;
