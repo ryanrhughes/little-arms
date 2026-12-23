@@ -1262,7 +1262,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         QMetaObject::invokeMethod(this, [this] { emit scrollbarChanged(); }, Qt::QueuedConnection);
     }
     if (!haveTerminal) {
-        root->background->setColor(m_background);
+        root->background->setColor(Qt::transparent);
         root->cursorTarget.reset();
         root->images.clear(root->imagesBelow, root->imagesAbove);
         deleteChildren(root->rows);
@@ -1327,7 +1327,9 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         defaultBg = bg;
         defaultFg = fg;
     }
-    root->background->setColor(defaultBg);
+    // On our own card there's nothing to fill: the card is that color, or
+    // fading to it.
+    root->background->setColor(defaultBg == m_background ? QColor(Qt::transparent) : defaultBg);
     // Selected cells: the selection color, made opaque on the background so
     // text can be checked against what's actually drawn.
     QColor selectionBg = m_selectionColor.isValid() ? m_selectionColor : QColor(0x2b, 0x3a, 0x55);

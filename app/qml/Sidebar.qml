@@ -380,14 +380,16 @@ Item {
 
             Repeater {
                 id: sessionGroups
-                model: sidebar.sessions
+                // By count, not the array itself: that's a new one on every
+                // focus change, which would build each row again.
+                model: sidebar.sessions.length
                 delegate: Column {
                     id: group
-                    required property var modelData
                     required property int index
+                    readonly property var modelData: sidebar.sessions[index] || ({ session_id: "", host: "" })
                     readonly property string sid: modelData.session_id
                     readonly property bool collapsed: sidebar.isCollapsed(sid)
-                    readonly property bool firstOfHost: index === 0 || sidebar.sessions[index - 1].host !== modelData.host
+                    readonly property bool firstOfHost: index === 0 || sidebar.sessions[index - 1]?.host !== modelData.host
                     visible: sidebar.hostShown(modelData.host)
                     width: groups.width
                     spacing: 2
@@ -474,10 +476,11 @@ Item {
                     }
 
                     Repeater {
-                        model: group.collapsed ? [] : (group.modelData.windows || [])
+                        model: group.collapsed ? 0 : (group.modelData.windows || []).length
                         delegate: Rectangle {
                             id: row
-                            required property var modelData
+                            required property int index
+                            readonly property var modelData: (group.modelData.windows || [])[index] || ({ window_id: "", block_ids: [] })
                             readonly property var info: sidebar.blocks[modelData.focused_block_id] || ({})
                             readonly property string title: Actions.tabTitle(modelData, sidebar.blocks)
                             readonly property bool selected: group.modelData.host === Workspace.hostKey && group.sid === sidebar.currentSessionId

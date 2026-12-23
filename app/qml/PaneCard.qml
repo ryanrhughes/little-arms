@@ -38,6 +38,8 @@ Item {
     // A floating pane can dock only when its tab has a layout to dock into.
     property bool canDock: true
     property bool canFloat: true
+    // A split border is being dragged: the grid changes with every frame.
+    property bool splitMoving: false
     property real fontSize: 13
     readonly property string blockId: paneBlockId
     signal leaderKey(string text, int key, int modifiers)
@@ -69,6 +71,20 @@ Item {
     // Blend once against the window. Actual translucency would make a
     // floating terminal unreadable when it overlaps another pane.
     readonly property color surface: Qt.tint(Style.t.chrome, Qt.alpha(Style.t.card, surfaceOpacity))
+
+    // Fades and moves are for panes that stay, not a card's new block.
+    property bool settled: false
+    function allowFades() { settled = true; }
+    Component.onCompleted: Qt.callLater(allowFades)
+    // The card is about to show another block: end what belongs to this one,
+    // while its requests still name it.
+    function leave() {
+        settled = false;
+        Qt.callLater(allowFades);
+        term.releaseForwardedButtons();
+        term.reportFocusOut();
+        paneMenu.close();
+    }
 
     function takeFocus() { term.forceActiveFocus(); }
     function enterCopyMode() {
@@ -172,8 +188,8 @@ Item {
         border.color: Prefs.highlightFocusedPane && card.focused ? Style.activeBorderColor
                     : card.floatingPane && !card.multiFloating ? Style.t.popoverBorder
                     : Qt.tint(Style.t.chrome, Qt.alpha(Style.t.cardBorder, card.surfaceOpacity))
-        Behavior on color { ColorAnimation { duration: Style.ms(140) } }
-        Behavior on border.color { enabled: Prefs.activePaneBorderAnimation !== "instant"; ColorAnimation { duration: Style.ms(140) } }
+        Behavior on color { enabled: card.settled; ColorAnimation { duration: Style.ms(140) } }
+        Behavior on border.color { enabled: card.settled && Prefs.activePaneBorderAnimation !== "instant"; ColorAnimation { duration: Style.ms(140) } }
     }
 
     FileDrop {
@@ -457,9 +473,10 @@ Item {
         selectionForeground: Style.t.selectionForeground || Style.t.text
         selectionRoundedCorners: Prefs.terminalSelectionRoundedCorners
         terminalAnchor: Prefs.terminalAnchor
-        // Follow body.color (not card.surface) so the terminal interior and
-        // card frame animate in lockstep when focus changes between panes.
-        background: body.color
+        // The color the card settles on. The terminal leaves its default
+        // background to the card, which fades: a color per frame here would
+        // lay out every row again for each one.
+        background: card.surface
         themeBackground: Style.t.terminalBackground || Style.t.background
         ansiPalette: Style.t.palette || []
         // Another client may own a wider grid; draw only inside the pane.
@@ -473,7 +490,7 @@ Item {
         interceptKeys: card.leaderActive
         Keys.onShortcutOverride: event => { if (term.copyMode) event.accepted = true; }
         opacity: card.lit ? 1 : Math.max(0.1, Math.min(1, Prefs.inactivePaneContentOpacity))
-        Behavior on opacity { NumberAnimation { duration: Style.ms(140) } }
+        Behavior on opacity { enabled: card.settled; NumberAnimation { duration: Style.ms(140) } }
 
         onKeyInput: json => { Nav.engaged = true; Workspace.sendKey(card.blockId, json); }
         onTextInput: text => { Nav.engaged = true; Workspace.writeText(card.blockId, text); }
@@ -502,7 +519,9 @@ Item {
         // now. Clicks, presses, hover and moves ask for themselves; the
         // area puts a stray keyboard back on Rex's pane.
         onActiveFocusChanged: if (activeFocus) card.focusArrived(card.blockId)
-        onGridChanged: resizeTimer.restart()
+        // Restarting on every frame of a drag would hold the resize back until
+        // the pointer rests.
+        onGridChanged: if (!card.splitMoving || !resizeTimer.running) resizeTimer.restart()
         onContextMenuRequested: (x, y) => {
             const target = card.pasteTarget(true);
             paneMenu.items = [
@@ -529,6 +548,7 @@ Item {
             paneMenu.openAt(term, x, y);
         }
         Component.onCompleted: resizeTimer.restart()
+        onBlockIdChanged: resizeTimer.restart()
         // A pane removed with a button held (its tab switched away, say)
         // never sees the release; send it now, while the block takes input.
         // The same for focus.
@@ -542,7 +562,7 @@ Item {
 
         Timer {
             id: resizeTimer
-            interval: Prefs.smoothTerminalResizing ? 16 : 60
+            interval: Prefs.smoothTerminalResizing ? (card.splitMoving ? 50 : 16) : 60
             onTriggered: {
                 Workspace.resizeBlock(card.blockId, term.columns, term.rows,
                                       term.deviceCellWidth(), term.deviceCellHeight());

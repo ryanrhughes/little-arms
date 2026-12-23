@@ -179,11 +179,12 @@ Item {
             Row {
                 height: parent.height
                 Repeater {
-                    model: strip.windows
+                    // By count: the array is a new one with every view.
+                    model: strip.windows.length
                     delegate: Item {
                         id: tab
-                        required property var modelData
                         required property int index
+                        readonly property var modelData: strip.windows[index] || ({ window_id: "" })
                         readonly property var info: bar.blocks[modelData.focused_block_id] || ({})
                         readonly property bool active: modelData.window_id === bar.view.active_window_id
                         readonly property bool nextActive: index + 1 < strip.windows.length
