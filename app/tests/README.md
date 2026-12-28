@@ -18,6 +18,8 @@ For a desktop check, use a disposable Rex terminal and a non-sensitive photo. Co
 
 Run `app/tests/terminal-item.test.sh` after `cargo build --locked` creates the CXX bridge headers. The test uses a private offscreen Qt window and clipboard. It checks cursor and ANSI colors in rendered pixels, keyboard copy mode, IME input, trackpad gestures and scrolling through real Ghostty history.
 
+The scrolling test compares incremental frames pixel for pixel with forced redraws. Run `app/tests/terminal-item.test.sh --benchmark` to time scrolling, a single changing line, a full viewport of new output and extending a selection. It builds with `-O3` and measures 101 frames per case after warming up a 160×48 terminal. `sync` is the median time inside `updatePaintNode`. `frame` includes synchronization, software rendering and capturing the window. Both exclude VT input and selection setup. Compare runs on the same machine with the same fonts and Qt version.
+
 For a desktop check, scroll back, press Ctrl+Shift+X and select text with Shift+arrows. Moving without Shift should clear that selection. Press v and move again to keep extending it. Enter copies and Esc cancels. Both should restore the previous scroll position.
 
 # Rex integration

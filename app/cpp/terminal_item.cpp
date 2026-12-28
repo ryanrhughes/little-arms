@@ -28,7 +28,9 @@
 #include <cmath>
 #include <cstring>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -451,12 +453,50 @@ struct Segment {
     CellStyle style;
 };
 
+// Keep the cursor and link hit data with the scene graph node when a
+// scroll moves the row. The node's children use row-local coordinates.
+struct RenderedRow {
+    QSGTransformNode *node = nullptr;
+    std::vector<Segment> segments;
+    std::vector<int> cellSegment; // segment under the block cursor, or -1
+    std::vector<int> columns; // 2 for a wide character, 0 for a spacer
+    std::vector<QColor> bg, fg;
+
+    GhosttyRenderStateRowId id{};
+    std::vector<GhosttyCell> raw;
+    std::pair<int, int> selection{-1, -1};
+    std::vector<std::pair<uint16_t, GhosttyStyle>> styles;
+
+    bool hasId(GhosttyRenderStateRowId other) const
+    {
+        return id.bits[0] == other.bits[0] && id.bits[1] == other.bits[1];
+    }
+
+    // A dirty row can keep its id while its contents change. Raw cells
+    // include style ids, but a style id can be rebound to new colors.
+    // Ghostty guarantees bytewise comparison of its 16-byte styles.
+    bool matches(GhosttyCellsView cells, GhosttyRenderStateRowCells it) const
+    {
+        if (raw.empty() || raw.size() != cells.len
+            || std::memcmp(raw.data(), cells.ptr, cells.len * sizeof(GhosttyCell)) != 0)
+            return false;
+        for (const auto &[col, previous] : styles) {
+            GhosttyStyle style{};
+            if (ghostty_render_state_row_cells_select(it, col) != GHOSTTY_SUCCESS
+                || ghostty_render_state_row_cells_get(it, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style) != GHOSTTY_SUCCESS
+                || std::memcmp(&previous, &style, sizeof(style)) != 0)
+                return false;
+        }
+        return true;
+    }
+};
+
 // Root layout: [0] background, [1] images under the text, [2] rows
 // container, [3] images over the text, [4] link underline container,
 // [5] cursor container.
 //
-// Every node that gets children after the first frame is an (identity)
-// transform node. Qt's software renderer draws a newly added node with the
+// Every node that gets children after the first frame is a transform
+// node. Qt's software renderer draws a newly added node with the
 // state it saved for the node's parent, and saves none for a plain QSGNode:
 // under one, new rows, images and the cursor would lose the item's
 // position, clip and opacity and land at the window's corner.
@@ -473,17 +513,42 @@ struct RootNode : QSGTransformNode {
     QPointF cursorStart;
     QPointF cursorDrawn;
     std::chrono::steady_clock::time_point cursorMoved;
-    std::vector<QSGTransformNode *> rowNodes;
-    // Each row's segments, and the one covering each cell (or -1), for a
-    // block cursor to redraw.
-    std::vector<std::vector<Segment>> segments;
-    std::vector<std::vector<int>> cellSegment;
-    // Each cell's width in columns: 2 for a wide character, 0 for the
-    // spacer after it (or before it, at a wrapped line's end).
-    std::vector<std::vector<int>> cellColumns;
-    // Each cell's drawn colors, for a cursor that must stand out on them.
-    std::vector<std::vector<QColor>> cellBg;
-    std::vector<std::vector<QColor>> cellFg;
+    std::vector<RenderedRow> rendered;
+    QColor defaultBg, defaultFg;
+    GhosttyColorRgb palette[256]{};
+    GhosttyColorRgb ansiDefaults[16]{};
+    bool useAnsi = false;
+
+    // On a viewport scroll Ghostty reports a full redraw. Find the old
+    // top in the new viewport or the new top in the old one. Only move
+    // the nodes that left the viewport, keeping paint order intact.
+    void alignRows(GhosttyRenderStateRowIterator it)
+    {
+        const int count = int(rendered.size());
+        GhosttyRenderStateRowId newTop{};
+        for (int y = 0; y < count && ghostty_render_state_row_iterator_next(it); ++y) {
+            GhosttyRenderStateRowId id{};
+            if (ghostty_render_state_row_get(it, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &id) != GHOSTTY_SUCCESS)
+                return;
+            if (y == 0) newTop = id;
+            if (rendered[y].hasId(newTop)) {
+                for (int i = 0; i < y; ++i) {
+                    rows->removeChildNode(rendered[i].node);
+                    rows->appendChildNode(rendered[i].node);
+                }
+                std::rotate(rendered.begin(), rendered.begin() + y, rendered.end());
+                return;
+            }
+            if (rendered.front().hasId(id)) {
+                for (int i = count - 1; i >= count - y; --i) {
+                    rows->removeChildNode(rendered[i].node);
+                    rows->prependChildNode(rendered[i].node);
+                }
+                std::rotate(rendered.begin(), rendered.end() - y, rendered.end());
+                return;
+            }
+        }
+    }
 };
 
 } // namespace
@@ -1268,12 +1333,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         deleteChildren(root->rows);
         deleteChildren(root->links);
         deleteChildren(root->cursor);
-        root->rowNodes.clear();
-        root->segments.clear();
-        root->cellSegment.clear();
-        root->cellColumns.clear();
-        root->cellBg.clear();
-        root->cellFg.clear();
+        root->rendered.clear();
         return root;
     }
 
@@ -1353,24 +1413,37 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     root->imagesAbove->setMatrix(anchorMatrix);
     root->links->setMatrix(anchorMatrix);
     root->cursor->setMatrix(anchorMatrix);
-    const bool full = m_rebuildAll || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL
-        || root->rowNodes.size() != termRows;
-    if (root->rowNodes.size() != termRows) {
+    // Raw cells reference the terminal palette. A palette change or a
+    // different mapping to the card's ANSI colors changes their pixels.
+    const bool useAnsi = onOurCard && haveDefaultPalette;
+    const bool colorsChanged = root->defaultBg != defaultBg || root->defaultFg != defaultFg
+        || std::memcmp(root->palette, colors.palette, sizeof(root->palette)) != 0
+        || useAnsi != root->useAnsi
+        || (useAnsi && std::memcmp(root->ansiDefaults, defaultPalette, sizeof(root->ansiDefaults)) != 0);
+    if (colorsChanged) {
+        root->defaultBg = defaultBg;
+        root->defaultFg = defaultFg;
+        root->useAnsi = useAnsi;
+        std::memcpy(root->palette, colors.palette, sizeof(root->palette));
+        if (useAnsi)
+            std::memcpy(root->ansiDefaults, defaultPalette, sizeof(root->ansiDefaults));
+    }
+    const bool rebuild = m_rebuildAll || colorsChanged || root->rendered.size() != termRows;
+    if (root->rendered.size() != termRows) {
         deleteChildren(root->rows);
-        root->rowNodes.assign(termRows, nullptr);
-        root->segments.assign(termRows, {});
-        root->cellSegment.assign(termRows, {});
-        root->cellColumns.assign(termRows, {});
-        root->cellBg.assign(termRows, {});
-        root->cellFg.assign(termRows, {});
-        for (auto &node : root->rowNodes) {
-            node = new QSGTransformNode;
-            root->rows->appendChildNode(node);
+        root->rendered.assign(termRows, {});
+        for (auto &row : root->rendered) {
+            row.node = new QSGTransformNode;
+            root->rows->appendChildNode(row.node);
         }
+    } else if (!rebuild && dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL) {
+        ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &m_rowIterator);
+        root->alignRows(m_rowIterator);
     }
 
     const qreal textTop = (m_cellHeight - (QFontMetricsF(m_font).ascent() + QFontMetricsF(m_font).descent())) / 2;
     QFontMetricsF primaryMetrics(m_font);
+    std::optional<bool> asciiInFont[128];
     const QFontMetricsF decoMetrics(m_font);
     const qreal lineW = std::max<qreal>(1.0, decoMetrics.lineWidth());
     // Draws a segment of the row at `top` into `parent`: its underline, then
@@ -1453,39 +1526,60 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         parent->appendChildNode(text);
     };
 
+    // Even a newly exposed row tends to have long runs of identical
+    // colors. Reuse the last contrast decision within this frame.
+    QColor lastFg, lastBg, adjustedFg;
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &m_rowIterator);
-    int y = 0;
-    while (ghostty_render_state_row_iterator_next(m_rowIterator) && y < int(termRows)) {
-        bool rowDirty = false;
-        ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &rowDirty);
-        if (!full && !rowDirty) {
-            ++y;
-            continue;
-        }
-
-        QSGTransformNode *rowNode = root->rowNodes[size_t(y)];
-        deleteChildren(rowNode);
-        auto &segments = root->segments[size_t(y)];
-        segments.clear();
-        const qreal top = y * m_cellHeight;
-
-        ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &m_rowCells);
-        // The row's selected columns. A selection change marks the whole
-        // screen dirty, so rows are rebuilt whenever this moves.
+    uint16_t nextRow = 0, dirtyRow = 0;
+    while (rebuild ? ghostty_render_state_row_iterator_next(m_rowIterator)
+                   : ghostty_render_state_row_iterator_next_dirty(m_rowIterator, &dirtyRow)) {
+        const auto y = rebuild ? nextRow++ : dirtyRow;
+        if (y >= termRows) break;
+        auto &row = root->rendered[y];
+        auto *rowNode = row.node;
+        QMatrix4x4 position;
+        position.translate(0, float(y * m_cellHeight));
+        rowNode->setMatrix(position);
+        ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &row.id);
+        GhosttyCellsView rawCells{};
+        ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS_RAW, &rawCells);
+        // The selected range is separate from the raw cells.
         GhosttyRenderStateRowSelection rowSel = GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
         const bool rowSelected = ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
                                                               &rowSel) == GHOSTTY_SUCCESS;
+        const std::pair<int, int> selection{rowSelected ? rowSel.start_x : -1, rowSelected ? rowSel.end_x : -1};
+        if (!rebuild && row.selection == selection) {
+            if (!row.styles.empty())
+                ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &m_rowCells);
+            if (row.matches(rawCells, m_rowCells))
+                continue;
+        }
 
-        // Collect the row's cells first, then emit merged runs.
-        struct Cell { QString text; QColor bg; bool hasBg; bool selected; CellStyle style; int width; };
+        // matches() may have moved the cell iterator to check styles.
+        ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &m_rowCells);
+        deleteChildren(rowNode);
+        auto &segments = row.segments;
+        segments.clear();
+        row.styles.clear();
+        row.selection = selection;
+        bool cacheable = rawCells.len > 0;
+        std::optional<GhosttyStyleId> lastStyle;
+
+        // Keep Ghostty's codepoints for font and bidi checks. Convert
+        // to QString once per run when handing the text to Qt.
+        struct Cell { std::u32string text; QColor bg; bool hasBg; bool selected; CellStyle style; int width; };
         std::vector<Cell> cells;
+        cells.reserve(rawCells.len);
         uint32_t cps[16];
         while (ghostty_render_state_row_cells_next(m_rowCells)) {
             CellStyle plain;
             plain.fg = defaultFg;
-            Cell cell{QString(), defaultBg, false, false, plain, 1};
+            Cell cell{{}, defaultBg, false, false, plain, 1};
             GhosttyCell raw = 0;
-            ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
+            if (cells.size() < rawCells.len)
+                raw = rawCells.ptr[cells.size()];
+            else
+                ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
             GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
             ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
             if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) {
@@ -1499,11 +1593,16 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             GhosttyCodepointBuffer graphemes{cps, 16, 0};
             const GhosttyResult got = ghostty_render_state_row_cells_get(
                 m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, &graphemes);
+            // Extra codepoints live outside the raw cells.
+            if (graphemes.len > 1)
+                cacheable = false;
             // Kitty's image placeholder (U+10EEEE) marks where an image
             // goes; the image is drawn there, not the character.
-            if ((got == GHOSTTY_SUCCESS || got == GHOSTTY_OUT_OF_SPACE) && graphemes.len > 0 && cps[0] != 0x10EEEE)
-                cell.text = QString::fromUcs4(reinterpret_cast<const char32_t *>(cps),
-                                              static_cast<qsizetype>(std::min<size_t>(graphemes.len, 16)));
+            if ((got == GHOSTTY_SUCCESS || got == GHOSTTY_OUT_OF_SPACE) && graphemes.len > 0 && cps[0] != 0x10EEEE) {
+                // Match QString::fromUcs4's handling of a leading BOM per cell.
+                const size_t start = cps[0] == QChar::ByteOrderMark ? 1 : 0;
+                cell.text.assign(cps + start, cps + std::min<size_t>(graphemes.len, 16));
+            }
 
             GhosttyColorRgb rgb;
             QColor fg = defaultFg;
@@ -1531,6 +1630,17 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             if (styled) {
                 GhosttyStyle style{};
                 ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
+                // Within a row a style id has one definition. The raw
+                // comparison checks every id, so sample each run once.
+                if (cacheable) {
+                    GhosttyStyleId id{};
+                    if (ghostty_cell_get(raw, GHOSTTY_CELL_DATA_STYLE_ID, &id) != GHOSTTY_SUCCESS) {
+                        cacheable = false;
+                    } else if (id != lastStyle) {
+                        row.styles.emplace_back(uint16_t(cells.size()), style);
+                        lastStyle = id;
+                    }
+                }
                 cell.style.bold = (style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0;
                 cell.style.italic = (style.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0;
                 cell.style.underline = GHOSTTY_STYLE_UNDERLINE(style);
@@ -1565,10 +1675,10 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                     cell.style.strike = false;
                 }
             }
-            const bool isInvisible = styled && cell.text.isEmpty() && fg == cell.bg;
+            const bool isInvisible = styled && cell.text.empty() && fg == cell.bg;
             // Drawing glyphs can use their foreground as a continuation of
             // an adjacent cell's background, as in OpenCode's prompt border.
-            const bool adjustTextColor = !isInvisible && (cell.text.isEmpty() || !isGraphicsElement(cps[0]));
+            const bool adjustTextColor = !isInvisible && (cell.text.empty() || !isGraphicsElement(cps[0]));
             if (adjustTextColor && m_forceThemePalette && !m_palette.empty() && fg.rgb() != defaultFg.rgb()) {
                 // Snap arbitrary RGB/256 text colors to the nearest theme ANSI color.
                 int bestDist = INT_MAX;
@@ -1590,13 +1700,14 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             }
             if (adjustTextColor && (m_improveTextContrast || m_forceThemePalette)) {
                 const QColor effBg = cell.hasBg ? cell.bg : defaultBg;
-                QColor opaqueFg = fg;
-                opaqueFg.setAlphaF(1.0);
-                if (contrast(opaqueFg, effBg) < 3.0) {
-                    QColor fixed = readableOn(opaqueFg, effBg, defaultFg);
-                    fixed.setAlphaF(fg.alphaF());
-                    fg = fixed;
+                if (fg != lastFg || effBg != lastBg) {
+                    lastFg = fg;
+                    lastBg = effBg;
+                    // Contrast only uses RGB. Preserve the original faint alpha.
+                    adjustedFg = readableOn(fg, effBg, defaultFg);
+                    adjustedFg.setAlphaF(fg.alphaF());
                 }
+                fg = adjustedFg;
             }
             if (const int col = int(cells.size()); rowSelected && col >= rowSel.start_x && col <= rowSel.end_x) {
                 cell.selected = true;
@@ -1628,6 +1739,10 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             cell.style.fg = fg;
             cells.push_back(std::move(cell));
         }
+        if (cacheable)
+            row.raw.assign(rawCells.ptr, rawCells.ptr + rawCells.len);
+        else
+            row.raw.clear();
 
         // Backgrounds: merge neighbouring cells with the same explicit color.
         int col = 0;
@@ -1644,7 +1759,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 ++col;
                 ++j;
             }
-            const QRectF bgRect(start * m_cellWidth, top, (col - start) * m_cellWidth, m_cellHeight);
+            const QRectF bgRect(start * m_cellWidth, 0, (col - start) * m_cellWidth, m_cellHeight);
             if (c.selected && m_selectionRoundedCorners && bgRect.width() >= 4.0 && bgRect.height() >= 4.0) {
                 addRoundedRectNode(rowNode, bgRect, std::min<qreal>(4.0, m_cellHeight * 0.25), c.bg);
             } else {
@@ -1659,10 +1774,10 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         // Text: one layout per segment of same-style cells in the primary
         // font. Wide cells and fallback glyphs get their own segment so the
         // grid never drifts.
-        auto &bgs = root->cellBg[size_t(y)];
-        auto &fgs = root->cellFg[size_t(y)];
-        auto &widths = root->cellColumns[size_t(y)];
-        auto &cellSegment = root->cellSegment[size_t(y)];
+        auto &bgs = row.bg;
+        auto &fgs = row.fg;
+        auto &widths = row.columns;
+        auto &cellSegment = row.cellSegment;
         bgs.resize(cells.size());
         fgs.resize(cells.size());
         widths.resize(cells.size());
@@ -1676,7 +1791,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             const int index = int(segments.size());
             for (int c = seg.start; c < seg.start + seg.span && c < int(cells.size()); ++c)
                 cellSegment[size_t(c)] = index;
-            drawSegment(rowNode, top, seg, QColor());
+            drawSegment(rowNode, 0, seg, QColor());
             segments.push_back(std::move(seg));
         };
         size_t i = 0;
@@ -1684,7 +1799,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             // Underline and strike on blank cells a run doesn't start with
             // (such as leading spaces) are drawn as lines, since there's no
             // text to carry them.
-            if (cells[i].text.isEmpty() || cells[i].text == u" " || cells[i].width == 0) {
+            if (cells[i].text.empty() || cells[i].text == U" " || cells[i].width == 0) {
                 const CellStyle &st = cells[i].style;
                 if (cells[i].width > 0 && (st.underline || st.strike))
                     addSegment({int(i), cells[i].width, QString(), st});
@@ -1697,8 +1812,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             // so a cell holding either is laid out on its own at its own
             // column: each Hebrew or Arabic letter draws in the cell it
             // copies from, shaped with its own marks.
-            const auto reorders = [](const QString &text) {
-                for (const char32_t cp : text.toUcs4()) {
+            const auto reorders = [](const std::u32string &text) {
+                for (const char32_t cp : text) {
                     switch (QChar::direction(cp)) {
                     case QChar::DirR:
                     case QChar::DirAL:
@@ -1719,23 +1834,26 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 return false;
             };
             const auto fitsGrid = [&](const Cell &c) {
-                return c.width == 1 && !c.text.isEmpty()
-                    && primaryMetrics.inFontUcs4(c.text.toUcs4().value(0)) && !reorders(c.text);
+                if (c.width != 1 || c.text.empty()) return false;
+                const auto cp = c.text.front();
+                if (cp < 128 && c.text.size() == 1) {
+                    auto &present = asciiInFont[cp];
+                    if (!present.has_value()) present = primaryMetrics.inFontUcs4(cp);
+                    return *present;
+                }
+                return primaryMetrics.inFontUcs4(cp) && !reorders(c.text);
             };
-            const size_t start = i;
-            Segment seg{int(start), std::max(cells[i].width, 1), cells[i].text, cells[i].style};
-            ++i;
-            if (fitsGrid(cells[start])) {
-                while (i < cells.size() && cells[i].width != 0 && fitsGrid(cells[i])
-                       && cells[i].style == seg.style) {
-                    seg.text += cells[i].text;
-                    seg.span += 1;
-                    ++i;
+            const size_t start = i++;
+            auto &first = cells[start];
+            int span = first.width;
+            if (fitsGrid(first)) {
+                while (i < cells.size() && cells[i].style == first.style && fitsGrid(cells[i])) {
+                    first.text += cells[i++].text;
+                    ++span;
                 }
             }
-            addSegment(std::move(seg));
+            addSegment({int(start), span, QString::fromStdU32String(first.text), first.style});
         }
-        ++y;
     }
     ghostty_render_state_clean(m_renderState);
     if (m_rebuildAll) root->cursorTarget.reset();
@@ -1752,7 +1870,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         for (const LinkSpan &span : m_linkSpans) {
             if (span.row < 0 || span.row >= int(termRows))
                 continue;
-            const auto &fgs = root->cellFg[size_t(span.row)];
+            const auto &fgs = root->rendered[size_t(span.row)].fg;
             QColor color = size_t(span.first) < fgs.size() && fgs[size_t(span.first)].isValid()
                 ? fgs[size_t(span.first)] : defaultFg;
             color.setAlphaF(1.0);
@@ -1805,8 +1923,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         // Ghostty: from the character's own cell, even when the cursor
         // sits on the spacer after it.
         const uint16_t col = wideTail && cx > 0 ? uint16_t(cx - 1) : cx;
-        const auto &widths = root->cellColumns.size() > cy ? root->cellColumns[cy] : std::vector<int>{};
-        const int span = (wideTail && cx > 0) || (col < widths.size() && widths[col] == 2) ? 2 : 1;
+        const auto *row = cy < root->rendered.size() ? &root->rendered[cy] : nullptr;
+        const int span = (wideTail && cx > 0) || (row && col < row->columns.size() && row->columns[col] == 2) ? 2 : 1;
         GhosttyCursorStyle cstyle = GHOSTTY_CURSOR_STYLE_BLOCK;
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
         auto preferredCursorStyle = [&]() {
@@ -1823,11 +1941,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         // cursor on, or near, the cursor's own color. Below 3:1 against the
         // cell, use the cell's text color, or black or white, whichever
         // stands out.
-        const auto at = [&](const std::vector<std::vector<QColor>> &grid, const QColor &fallback) {
-            return cy < grid.size() && col < grid[cy].size() && grid[cy][col].isValid() ? grid[cy][col] : fallback;
-        };
-        const QColor cellBg = at(root->cellBg, defaultBg);
-        QColor cellFg = at(root->cellFg, defaultFg);
+        const QColor cellBg = row && col < row->bg.size() && row->bg[col].isValid() ? row->bg[col] : defaultBg;
+        QColor cellFg = row && col < row->fg.size() && row->fg[col].isValid() ? row->fg[col] : defaultFg;
         cellFg.setAlphaF(1.0);
         if (contrast(cursorColor, cellBg) < 3.0) {
             const QColor bw = contrast(Qt::black, cellBg) > contrast(Qt::white, cellBg) ? QColor(Qt::black) : QColor(Qt::white);
@@ -1882,9 +1997,9 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             // background (already swapped for inverse video), clipped to the
             // cursor so the rest of the run stays as drawn.
             const Segment *seg = nullptr;
-            if (cy < root->cellSegment.size() && col < root->cellSegment[cy].size())
-                if (const int index = root->cellSegment[cy][col]; index >= 0)
-                    seg = &root->segments[cy][size_t(index)];
+            if (row && col < row->cellSegment.size())
+                if (const int index = row->cellSegment[col]; index >= 0)
+                    seg = &row->segments[size_t(index)];
             if (seg) {
                 auto *clip = new QSGClipNode;
                 auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
