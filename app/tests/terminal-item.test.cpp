@@ -203,4 +203,58 @@ int main(int argc, char **argv)
     item.scrollToPosition(1);
     window.grabWindow();
     assert(qFuzzyCompare(item.scrollPosition() + item.scrollSize(), 1.0));
+
+    // Compare reused rows with a fresh rendering of the same viewport.
+    // Changing the foreground and restoring it forces a full rebuild.
+    const auto checkRows = [&] {
+        item.onOutput();
+        const auto incremental = window.grabWindow();
+        const auto fg = item.foreground();
+        item.setForeground(Qt::magenta);
+        item.setForeground(fg);
+        assert(!incremental.isNull() && incremental == window.grabWindow());
+    };
+    item.setCursorStyle("block");
+    write("\x1b[2J\x1b[H");
+    for (int i = 0; i < 18; ++i) {
+        if (i) write("\r\n");
+        write("\x1b[41m  \x1b[0m");
+        write(i == 13 ? "e\xcc\x81" : "中 x אב");
+        write(" row " + QByteArray::number(i));
+    }
+    checkRows();
+    write("\r\nnew output");
+    checkRows();
+    item.scrollLines(-3);
+    window.grabWindow();
+    item.scrollLines(-1);
+    checkRows();
+    item.scrollLines(2);
+    checkRows();
+    item.scrollToBottom();
+    checkRows();
+
+    // Repaint a retained row as it scrolls. Only the combining mark
+    // changes in the edited cell.
+    write("\x1b[4;3He\xcc\x80\x1b[9;1H\r\nnext");
+    checkRows();
+    write("\x1b[4;1H\x1b[44m  \x1b[0m\x1b[?25h");
+    checkRows();
+    write("\x1b]4;1;#00cc00\x07");
+    checkRows();
+
+    p.value.coordinate = {1, 3};
+    assert(ghostty_terminal_grid_ref(core->terminal, p, &selection.start) == GHOSTTY_SUCCESS);
+    p.value.coordinate = {6, 4};
+    assert(ghostty_terminal_grid_ref(core->terminal, p, &selection.end) == GHOSTTY_SUCCESS);
+    assert(ghostty_terminal_set(core->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS);
+    checkRows();
+    p.value.coordinate.x = 9;
+    assert(ghostty_terminal_grid_ref(core->terminal, p, &selection.end) == GHOSTTY_SUCCESS);
+    assert(ghostty_terminal_set(core->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS);
+    checkRows();
+    item.scrollLines(-1);
+    checkRows();
+    item.clearSelection();
+    checkRows();
 }

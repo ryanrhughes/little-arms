@@ -4,6 +4,11 @@ set -eu
 umask 077
 tests=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 src=$tests/../cpp
+case "${1:-}" in
+    "") test_src=terminal-item.test.cpp; opt=-O0 ;;
+    --benchmark) test_src=terminal-render.bench.cpp; opt=-O3 ;;
+    *) echo "Usage: $0 [--benchmark]" >&2; exit 2 ;;
+esac
 root=$(cd "$tests"/../.. && pwd)
 vt=${LIBGHOSTTY_VT_DIR:-third_party/libghostty-vt}
 case "$vt" in /*) ;; *) vt=$root/$vt ;; esac
@@ -20,8 +25,8 @@ for h in terminal_item notifier; do
     "$(pkg-config --variable=libexecdir Qt6Core)/moc" $cflags "$src/$h.h" -o "moc_$h.cpp"
 done
 # Drop the unused Rust entry points from terminal_core.
-"${CXX:-c++}" -std=c++17 -fPIC -ffunction-sections -Wl,--gc-sections $cflags -UNDEBUG \
-    -I"$src" -I"$bridge" -I"$vt/include" "$tests/terminal-item.test.cpp" \
+"${CXX:-c++}" -std=c++17 "$opt" -fPIC -ffunction-sections -Wl,--gc-sections $cflags -UNDEBUG \
+    -I"$src" -I"$bridge" -I"$vt/include" "$tests/$test_src" \
     "$src"/terminal_item.cpp "$src"/terminal_core.cpp "$src"/kitty_images.cpp \
     "$src"/link_detect.cpp "$src"/xkb_keymap.cpp "$src"/notifier.cpp moc_*.cpp \
     "$vt/lib/libghostty-vt.a" $libs -o test
